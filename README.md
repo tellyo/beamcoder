@@ -796,7 +796,24 @@ Multiple output objects appear in the output array with each object having a nam
 
 The output array object also contains a `total_time` property which logs the time the operation took to complete.
 
-Filters do not need to be flushed.
+To signal that the input stream has ended, pass `eof: true`. This flushes any frames still buffered inside the filter graph, such as the last frame held by the `fps` filter. With a single input, pass it as an option:
+
+```javascript
+let filtFrames = await filterer.filter(frames, { eof: true });
+// Or with no more frames to feed:
+let remaining = await filterer.filter([], { eof: true });
+```
+
+With multiple inputs, set `eof` on each input that has ended:
+
+```javascript
+let filtFrames = await filterer.filter([
+  { name: 'in0:v', frames: frames0, eof: true },
+  { name: 'in1:v', frames: frames1 },
+]);
+```
+
+Once end-of-stream has been signalled on an input, that input cannot be fed more frames; create a new filterer for a new stream.
 
 ### Encoding
 

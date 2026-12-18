@@ -1520,6 +1520,7 @@ struct filterCarrier : carrier {
   filtContexts *srcCtxs = nullptr;
   filtContexts *sinkCtxs = nullptr;
   std::unordered_map<std::string, std::deque<AVFrame *> > srcFrames;
+  std::unordered_map<std::string, bool> srcEof;
   std::unordered_map<std::string, std::vector<AVFrame *> > dstFrames;
   std::vector<napi_ref> frameRefs;
   ~filterCarrier() {}
@@ -1597,6 +1598,18 @@ void filterExecute(napi_env env, void* data) {
         return;
       }
       frames.pop_front();
+    }
+
+    auto eof = c->srcEof.find(it->first);
+    if (eof != c->srcEof.end() && eof->second) {
+      // Passing a NULL frame to the buffer source signals end-of-stream so
+      // that filters can emit any frames they still have buffered.
+      ret = av_buffersrc_add_frame_flags(srcCtx, nullptr, 0);
+      if (ret < 0) {
+        c->status = BEAMCODER_ERROR_FILTER_ADD_FRAME;
+        c->errorMsg = "Error while signalling end of stream to the filtergraph.";
+        return;
+      }
     }
   }
 
@@ -1695,8 +1708,8 @@ napi_value filter(napi_env env, napi_callback_info info) {
   c->status = napi_create_promise(env, &c->_deferred, &promise);
   REJECT_RETURN;
 
-  size_t argc = 1;
-  napi_value args[1];
+  size_t argc = 2;
+  napi_value args[2];
 
   c->status = napi_get_cb_info(env, info, &argc, args, &filtererJS, nullptr);
   REJECT_RETURN;
@@ -1712,7 +1725,7 @@ napi_value filter(napi_env env, napi_callback_info info) {
   c->status = napi_get_value_external(env, sinkCtxsExt, (void**)&c->sinkCtxs);
   REJECT_RETURN;
 
-  if (argc != 1) {
+  if (argc < 1 || argc > 2) {
     REJECT_ERROR_RETURN("Filter requires source frame array.",
       BEAMCODER_INVALID_ARGS);
   }
@@ -1724,13 +1737,25 @@ napi_value filter(napi_env env, napi_callback_info info) {
   //   REJECT_ERROR_RETURN("Expected an array of source frame objects.",
   //     BEAMCODER_INVALID_ARGS);
 
-  napi_value item;
-  c->status = napi_get_element(env, args[0], 0, &item);
-  if (c->status != napi_ok) {
-    REJECT_ERROR_RETURN("Expected an array or array-like object of source frame objects.",
-      BEAMCODER_INVALID_ARGS);
+  bool isSimpleInput = false;
+  if (isArray) {
+    uint32_t arrayLen;
+    c->status = napi_get_array_length(env, args[0], &arrayLen);
+    REJECT_RETURN;
+    if (arrayLen == 0) {
+      isSimpleInput = true;
+    }
   }
-  if (napi_ok == isFrame(env, item)) {
+  if (!isSimpleInput) {
+    napi_value item;
+    c->status = napi_get_element(env, args[0], 0, &item);
+    if (c->status != napi_ok) {
+      REJECT_ERROR_RETURN("Expected an array or array-like object of source frame objects.",
+        BEAMCODER_INVALID_ARGS);
+    }
+    isSimpleInput = (napi_ok == isFrame(env, item));
+  }
+  if (isSimpleInput) {
     // Simplest case of an array of frame objects
     uint32_t framesLen;
     if (isArray) {
@@ -1762,10 +1787,40 @@ napi_value filter(napi_env env, napi_callback_info info) {
       c->frameRefs.push_back(frameRef);
       frames.push_back(getFrame(env, value));
     }
+    bool eof = false;
+    if (argc > 1) {
+      napi_valuetype optionsType;
+      c->status = napi_typeof(env, args[1], &optionsType);
+      REJECT_RETURN;
+      if (optionsType != napi_object) {
+        REJECT_ERROR_RETURN("Filter options must be an object.",
+          BEAMCODER_INVALID_ARGS);
+      }
+      bool hasEof;
+      c->status = napi_has_named_property(env, args[1], "eof", &hasEof);
+      REJECT_RETURN;
+      if (hasEof) {
+        napi_value eofVal;
+        c->status = napi_get_named_property(env, args[1], "eof", &eofVal);
+        REJECT_RETURN;
+        napi_valuetype eofType;
+        c->status = napi_typeof(env, eofVal, &eofType);
+        REJECT_RETURN;
+        if (eofType != napi_boolean) {
+          REJECT_ERROR_RETURN("Filter eof option must be a boolean.",
+            BEAMCODER_INVALID_ARGS);
+        }
+        c->status = napi_get_value_bool(env, eofVal, &eof);
+        REJECT_RETURN;
+      }
+    }
     auto result = c->srcFrames.emplace("in", frames);
     if (!result.second) {
       REJECT_ERROR_RETURN("Frame names must be unique.",
         BEAMCODER_INVALID_ARGS);
+    }
+    if (eof) {
+      c->srcEof.emplace("in", true);
     }
   } else {
     // Argument is an array of filter objects with name and frames members
@@ -1836,10 +1891,31 @@ napi_value filter(napi_env env, napi_callback_info info) {
         c->frameRefs.push_back(frameRef);
         frames.push_back(getFrame(env, value));
       }
+      bool eof = false;
+      bool hasEof;
+      c->status = napi_has_named_property(env, item, "eof", &hasEof);
+      REJECT_RETURN;
+      if (hasEof) {
+        napi_value eofVal;
+        c->status = napi_get_named_property(env, item, "eof", &eofVal);
+        REJECT_RETURN;
+        napi_valuetype eofType;
+        c->status = napi_typeof(env, eofVal, &eofType);
+        REJECT_RETURN;
+        if (eofType != napi_boolean) {
+          REJECT_ERROR_RETURN("Filter source eof must be a boolean.",
+            BEAMCODER_INVALID_ARGS);
+        }
+        c->status = napi_get_value_bool(env, eofVal, &eof);
+        REJECT_RETURN;
+      }
       auto result = c->srcFrames.emplace(name, frames);
       if (!result.second) {
         REJECT_ERROR_RETURN("Frame names must be unique.",
           BEAMCODER_INVALID_ARGS);
+      }
+      if (eof) {
+        c->srcEof.emplace(name, true);
       }
     }
   }

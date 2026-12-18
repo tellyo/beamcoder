@@ -220,19 +220,23 @@ export interface Filterer {
 	 * For a filter that has only one input pass an array of frame objects directly
 	 * and the filter input will have a default name applied.
 	 * This name will match a filter specification that doesn't name its inputs.
+	 * Set `eof` to signal end-of-stream on the input after the frames have been
+	 * fed, which flushes frames still buffered inside the filter graph.
 	 * @param frames Array of Frame objects to be applied to the single input pad
+	 * @param options Optional options, e.g. `{ eof: true }`
 	 * @returns Array of objects containing Frame arrays for each output pad of the filter
 	 */
-	filter(frames: Array<Frame>): Promise<Array<FiltererResult> & { total_time: number }>
+	filter(frames: Array<Frame>, options?: { eof?: boolean }): Promise<Array<FiltererResult> & { total_time: number }>
   /**
 	 * Filter an array of frames
 	 * Pass an array of objects, one per filter input, each with a name string property
 	 * and a frames property that contains an array of frame objects
 	 * The name must match the input name in the filter specification
+	 * Set `eof` to signal end-of-stream on that input after its frames have been fed.
 	 * @param framesArr Array of objects with name and Frame array for each input pad
 	 * @returns Array of objects containing Frame arrays for each output pad of the filter
    */
-	filter(framesArr: Array<{ name: string, frames: Array<Frame> }>): Promise<Array<FiltererResult> & { total_time: number }>
+	filter(framesArr: Array<{ name?: string, frames: Array<Frame>, eof?: boolean }>): Promise<Array<FiltererResult> & { total_time: number }>
 }
 
 /**
